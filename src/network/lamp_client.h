@@ -16,8 +16,9 @@ public:
     // Live lamp status (read safely by UI on Core 1)
     volatile bool online = false;
     volatile bool isOn = false;
-    volatile uint8_t mode = 1;      // 1: 3000K, 2: 6000K, 3: 4500K
-    volatile int brightness = 80;   // 10..100%
+    volatile uint8_t mode = 1;          // 1: 3000K, 2: 6000K, 3: 4500K
+    volatile int brightness = 80;       // 10..100%
+    volatile bool lampSyncEnabled = true; // true: lamp accepts station commands, false: local mode
 
     // Presence automation settings
     volatile bool autoPresence = true;
@@ -104,7 +105,7 @@ public:
             return;
         }
 
-        // 1. Handle queued presence command immediately
+        // 1. Handle queued presence command immediately (with live sensor telemetry)
         int8_t cmd = _pendingCmd;
         if (cmd != -1) {
             _pendingCmd = -1;
@@ -113,6 +114,7 @@ public:
             if (!turnOn) {
                 cmdUrl += "&delay=" + String((uint32_t)offDelaySec);
             }
+            cmdUrl += buildTelemetryQuery(true);
 
             if (executeHttp("POST", cmdUrl, true)) {
                 _ignorePollUntilMs = millis() + 1200UL;
@@ -129,13 +131,14 @@ public:
             return;
         }
 
-        // 2. Periodic status poll: 3s when online, 12s backoff when offline
+        // 2. Periodic status poll & sensor sync: 3s when online, 12s backoff when offline
         if (millis() < _ignorePollUntilMs) return;
 
         unsigned long interval = online ? 3000UL : 12000UL;
         if (millis() - _lastPollMs >= interval) {
             _lastPollMs = millis();
-            executeHttp("GET", resolveEndpointUrl(), false);
+            String pollUrl = resolveEndpointUrl() + buildTelemetryQuery(false);
+            executeHttp("GET", pollUrl, false);
         }
     }
 
@@ -155,6 +158,21 @@ private:
     unsigned long _lastCmdAttemptMs = 0;
     unsigned long _lastPollMs = 0;
     unsigned long _ignorePollUntilMs = 0;
+
+    // Appends live BH1750, SHT31, and radar presence metrics to /api/link query string
+    String buildTelemetryQuery(bool hasLeadingQuery) {
+        String q = hasLeadingQuery ? "&" : "?";
+        q += "present=" + String(userPresent ? 1 : 0);
+
+        if (climateSensor.isBhReady()) {
+            q += "&lux=" + String(climateSensor.getLux(), 1);
+        }
+        if (climateSensor.isShtReady()) {
+            q += "&temp=" + String(climateSensor.getTemperature(), 1);
+            q += "&hum=" + String(climateSensor.getHumidity(), 0);
+        }
+        return q;
+    }
 
     String resolveEndpointUrl() {
         if (_cachedResolvedBase.length() > 0 && (online || (millis() - _lastMdnsResolveMs < 30000UL))) {
@@ -217,6 +235,10 @@ private:
 
             int bIdx = payload.indexOf("\"bri\":");
             if (bIdx != -1) brightness = payload.substring(bIdx + 6).toInt();
+
+            if (payload.indexOf("\"sync\":") != -1) {
+                lampSyncEnabled = (payload.indexOf("\"sync\":true") != -1);
+            }
 
             // Sync countdown arc with lamp's actual remaining seconds if timer is running
             int offIdx = payload.indexOf("\"off_in\":");
