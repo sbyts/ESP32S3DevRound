@@ -26,10 +26,12 @@ const char WEB_HTML_BODY[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="tabs">
-    <button type="button" class="tab-btn active" id="btn_sys" onclick="openTab('tab_sys', 'btn_sys')">SYSTEM & LOGS</button>
-    <button type="button" class="tab-btn" id="btn_cfg" onclick="openTab('tab_cfg', 'btn_cfg')">CONFIG & WI-FI</button>
+    <button type="button" class="tab-btn active" id="btn_sys" onclick="openTab('tab_sys', 'btn_sys')">SYSTEM &amp; LOGS</button>
+    <button type="button" class="tab-btn" id="btn_sc" onclick="openTab('tab_sc', 'btn_sc')">SCENARIOS</button>
+    <button type="button" class="tab-btn" id="btn_cfg" onclick="openTab('tab_cfg', 'btn_cfg')">CONFIG &amp; WI-FI</button>
   </div>
 
+  <!-- TAB 1: SYSTEM & LOGS -->
   <div id="tab_sys" class="tab-content active">
     <div class="grid">
       <div class="metric"><div class="metric-label">Uptime</div><div class="metric-val" id="m_uptime">--</div></div>
@@ -44,9 +46,36 @@ const char WEB_HTML_BODY[] PROGMEM = R"rawliteral(
 
     <div class="section-title">Ring Buffer Logs (Last 10 Events)</div>
     <div class="console" id="log_box">Loading logs...</div>
-    <button type="button" class="btn btn-secondary" onclick="loadTelemetry(null)">Refresh Telemetry & Logs</button>
+    <button type="button" class="btn btn-secondary" onclick="loadTelemetry(null)">Refresh Telemetry &amp; Logs</button>
   </div>
 
+  <!-- TAB 2: SCENARIOS -->
+  <div id="tab_sc" class="tab-content">
+    <div class="sc-bar">
+      <div>
+        <div class="metric-label">AUTOMATION ENGINE</div>
+        <div class="metric-val" id="sc_live_lbl" style="font-size:14px;">LOADING...</div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
+          <span style="font-size:11px;color:var(--muted);" id="sc_lamp_lbl">Lamp #1: checking...</span>
+          <button type="button" id="btn_unlock_ovr" class="btn-sm" style="display:none;border-color:var(--grapefruit);color:var(--grapefruit);padding:2px 7px;" onclick="unlockOvr()">Unlock OVR</button>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="font-size:11px;font-weight:bold;color:var(--muted);" id="sc_auto_txt">AUTO</span>
+        <label class="pill-switch" style="margin-left:0;">
+          <input type="checkbox" id="chk_sc_auto" checked onchange="toggleAuto()">
+          <span class="pill-slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <div id="sc_list"></div>
+
+    <button type="button" class="btn" onclick="saveScenes()">Save Scenarios to NVS</button>
+    <div class="status-msg" id="sc_msg"></div>
+  </div>
+
+  <!-- TAB 3: CONFIG & WI-FI -->
   <div id="tab_cfg" class="tab-content">
     <div class="section-title">Saved Wi-Fi Networks (Max 6)</div>
     <div id="wifi_list"></div>
@@ -57,7 +86,7 @@ const char WEB_HTML_BODY[] PROGMEM = R"rawliteral(
     </div>
     <button type="button" class="btn btn-secondary" onclick="addWifi()">+ Add Wi-Fi Network</button>
 
-    <div class="section-title">Battery & Presence Power Saving</div>
+    <div class="section-title">Battery &amp; Presence Power Saving</div>
     <div class="switch-row">
       <div>
         <div class="switch-title">HLK-LD2410 Presence Radar</div>
@@ -111,7 +140,7 @@ const char WEB_HTML_BODY[] PROGMEM = R"rawliteral(
       <input type="password" id="cfg_lamp_key" placeholder="ridy-desk-2026">
     </div>
 
-    <div class="section-title">Weather & Security</div>
+    <div class="section-title">Weather &amp; Security</div>
     <div class="group">
       <label class="field-lbl">Weather Location (City in English)</label>
       <input type="text" id="cfg_city" placeholder="Kyiv">
@@ -121,7 +150,7 @@ const char WEB_HTML_BODY[] PROGMEM = R"rawliteral(
       <input type="password" id="cfg_admin_pass" placeholder="Leave blank to keep current">
     </div>
 
-    <button type="button" class="btn" onclick="saveSettings()">Save All & Reboot</button>
+    <button type="button" class="btn" onclick="saveSettings()">Save All &amp; Reboot</button>
     <div class="status-msg" id="save_msg"></div>
   </div>
 </div>

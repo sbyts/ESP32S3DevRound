@@ -1,7 +1,10 @@
 #include "web_server.h"
 #include "app_config.h"
 #include "web_ui.h"
+#include "lamp_client.h"
+#include "../config/scene_engine.h"
 #include "../peripherals/sensor_climate.h"
+#include "../peripherals/radar_ld2410.h"
 #include "../system/sys_logger.h"
 #include <WiFi.h>
 #include <ArduinoJson.h>
@@ -11,7 +14,7 @@ WebAdminServer webAdmin;
 String WebAdminServer::formatUptime(uint32_t sec)
 {
     uint32_t days = sec / 86400;
-    uint32_t hrs  = (sec / 3600) % 24;
+    uint32_t hrs = (sec / 3600) % 24;
     uint32_t mins = (sec / 60) % 60;
     uint32_t secs = sec % 60;
 
@@ -35,19 +38,41 @@ bool WebAdminServer::checkAuth(AsyncWebServerRequest *request)
 void WebAdminServer::begin()
 {
     _server.on("/", HTTP_GET, [this](AsyncWebServerRequest *request)
-    {
+               {
         if (!checkAuth(request)) return;
-        AsyncResponseStream *response = request->beginResponseStream("text/html");
-        response->print(FPSTR(WEB_HTML_HEAD));
-        response->print(FPSTR(WEB_CSS));
-        response->print(FPSTR(WEB_HTML_BODY));
-        response->print(FPSTR(WEB_JS));
-        response->print(FPSTR(WEB_HTML_FOOT));
-        request->send(response);
-    });
+
+        struct ChunkPart { const char* ptr; size_t len; };
+        static const ChunkPart parts[5] = {
+            { WEB_HTML_HEAD, sizeof(WEB_HTML_HEAD) - 1 },
+            { WEB_CSS,       sizeof(WEB_CSS) - 1 },
+            { WEB_HTML_BODY, sizeof(WEB_HTML_BODY) - 1 },
+            { WEB_JS,        sizeof(WEB_JS) - 1 },
+            { WEB_HTML_FOOT, sizeof(WEB_HTML_FOOT) - 1 }
+        };
+
+        struct StreamState { uint8_t partIdx = 0; size_t offset = 0; };
+        StreamState* st = new StreamState();
+
+        AsyncWebServerResponse *response = request->beginChunkedResponse("text/html",
+            [st](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
+                while (st->partIdx < 5) {
+                    size_t rem = parts[st->partIdx].len - st->offset;
+                    if (rem > 0) {
+                        size_t toCopy = (rem < maxLen) ? rem : maxLen;
+                        memcpy_P(buffer, parts[st->partIdx].ptr + st->offset, toCopy);
+                        st->offset += toCopy;
+                        return toCopy;
+                    }
+                    st->partIdx++;
+                    st->offset = 0;
+                }
+                delete st;
+                return 0;
+            });
+        request->send(response); });
 
     _server.on("/api/telemetry", HTTP_GET, [this](AsyncWebServerRequest *request)
-    {
+               {
         if (!checkAuth(request)) return;
 
         AsyncResponseStream *res = request->beginResponseStream("application/json");
@@ -84,11 +109,90 @@ void WebAdminServer::begin()
             if (i + 1 < cnt) res->print(",");
         }
         res->print("]}");
-        request->send(res);
-    });
+        request->send(res); });
+        
+    _server.on("/api/scenes/test", HTTP_ANY, [this](AsyncWebServerRequest *request)
+               {
+        if (!checkAuth(request)) return;
+        if (request->hasParam("id")) {
+            uint8_t id = request->getParam("id")->value().toInt();
+            sceneEngine.triggerTestRule(id, 5000);
+            sys_log.log("Test Scene #" + String(id + 1), LOG_INFO);
+        }
+        request->send(200, "application/json", "{\"ok\":1}"); });
+
+
+    _server.on("/api/scenes/unlock", HTTP_ANY, [this](AsyncWebServerRequest *request) 
+    { if (!checkAuth(request)) return; lampClient.requestUnlockOvr(); request->send(200, "application/json", "{\"ok\":1}"); });
+
+
+
+    _server.on("/api/scenes/save", HTTP_POST, [this](AsyncWebServerRequest *request)
+
+               {
+        if (!checkAuth(request)) return; }, NULL, [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total)
+               {
+        if (!request->authenticate("admin", appConfig.adminPass.c_str())) {
+            request->send(401, "application/json", "{\"err\":\"auth\"}");
+            return;
+        }
+        static char bodyBuf[2048];
+        if (total >= sizeof(bodyBuf)) { request->send(413); return; }
+        memcpy(bodyBuf + index, data, len);
+        if (index + len != total) return;
+        bodyBuf[total] = '\0';
+
+        JsonDocument doc;
+        if (deserializeJson(doc, bodyBuf) == DeserializationError::Ok) {
+            if (!doc["auto"].isNull()) sceneEngine.setAutoEnabled((doc["auto"] | 1) == 1, false);
+            if (doc["rules"].is<JsonArray>()) sceneEngine.rulesFromJson(doc["rules"].as<JsonArrayConst>(), false);
+            sceneEngine.markDirtyForSave();
+            request->send(200, "application/json", "{\"ok\":1}");
+        } else {
+            request->send(400, "application/json", "{\"err\":\"json\"}");
+        } });
+
+
+
+    _server.on("/api/scenes", HTTP_GET, [this](AsyncWebServerRequest *request)
+               {
+        if (!checkAuth(request)) return;
+
+        static char jsonBuf[2048];
+        int pos = snprintf(jsonBuf, sizeof(jsonBuf),
+            "{\"auto\":%d,\"active_id\":%d,\"lamp_online\":%s,\"lamp_on\":%s,\"lamp_ovr\":%s,\"rules\":[",
+            sceneEngine.isAutoEnabled() ? 1 : 0,
+            sceneEngine.getPrimaryActiveRule(),
+            lampClient.online ? "true" : "false",
+            lampClient.isOn ? "true" : "false",
+            lampClient.ovrLocked ? "true" : "false");
+
+        for (uint8_t i = 0; i < MAX_SCENE_RULES; i++) {
+            SceneRule r = sceneEngine.getRuleCopy(i);
+            r.name[sizeof(r.name) - 1] = '\0';
+            pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos,
+                "{\"i\":%u,\"e\":%d,\"n\":\"%s\",\"ls\":%u,\"lc\":%u,\"rm\":%u,\"lm\":%u,\"t1\":%u,\"t2\":%u,\"d\":%u,\"lx\":%u,\"hy\":%u,\"m\":%u,\"b\":%u}%s",
+                r.id, r.enabled ? 1 : 0, r.name,
+                r.lux_sensor_mask, r.lux_combine_mode, r.radar_mask, r.lamp_mask,
+                r.start_minute, r.end_minute, r.days_mask,
+                r.max_lux, r.lux_hysteresis, r.target_mode, r.target_bri,
+                (i + 1 < MAX_SCENE_RULES) ? "," : "");
+            if (pos >= (int)sizeof(jsonBuf) - 160) break;
+        }
+
+        pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos,
+            "],\"nodes\":[{\"id\":0,\"on\":1,\"hl\":%d,\"hr\":%d,\"lux\":%.0f,\"pr\":%d,\"lbl\":\"Station Hub\"}]}",
+            climateSensor.isBhReady() ? 1 : 0,
+            radar.isEnabled() ? 1 : 0,
+            climateSensor.getLux(),
+            lampClient.userPresent ? 1 : 0);
+
+        request->send(200, "application/json", jsonBuf); });
+
+
 
     _server.on("/api/config", HTTP_GET, [this](AsyncWebServerRequest *request)
-    {
+               {
         if (!checkAuth(request)) return;
 
         AsyncResponseStream *res = request->beginResponseStream("application/json");
@@ -119,15 +223,13 @@ void WebAdminServer::begin()
             if (i + 1 < appConfig.netCount) res->print(",");
         }
         res->print("]}");
-        request->send(res);
-    });
+        request->send(res); });
 
     _server.on("/api/save", HTTP_POST, [this](AsyncWebServerRequest *request)
-    {
+               {
         if (!checkAuth(request)) return;
-        request->send(200, "text/plain", "OK");
-    }, NULL, [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total)
-    {
+        request->send(200, "text/plain", "OK"); }, NULL, [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total)
+               {
         if (!request->authenticate("admin", appConfig.adminPass.c_str())) return;
 
         JsonDocument doc;
@@ -236,8 +338,7 @@ void WebAdminServer::begin()
             sys_log.log("Web config saved. Rebooting...", LOG_NET);
             delay(500);
             ESP.restart();
-        }
-    });
+        } });
 
     _server.begin();
     sys_log.log("Web Server started (Auth ON)", LOG_INFO);
