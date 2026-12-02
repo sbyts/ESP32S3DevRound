@@ -127,7 +127,16 @@ public:
         if (_pendingUnlock)
         {
             _pendingUnlock = false;
-            executeHttp("POST", resolveEndpointUrl() + "?unlock=1", true);
+            LampCommand sc = sceneEngine.getLampCommand(0);
+            String uUrl = resolveEndpointUrl() + "?unlock=1" + buildTelemetryQuery(true, sc);
+            if (executeHttp("POST", uUrl, true)) {
+                _lastSentRuleId = sc.matched_rule_id;
+                _lastSentPower  = sc.power_on;
+                _lastSentMode   = sc.mode;
+                _lastSentBri    = sc.brightness;
+                sys_log.log("Lamp Link -> OVR Unlocked", LOG_INFO);
+            }
+            _lastPollMs = millis();
             return;
         }
         LampCommand sc = sceneEngine.getLampCommand(0);

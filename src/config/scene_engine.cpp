@@ -294,11 +294,30 @@ void SceneEngine::evaluate(uint16_t current_minute, uint8_t current_wday)
             _lamp_cmds[l].mode = (mr.target_mode == 0) ? 1 : mr.target_mode;
             if (mr.target_bri == 0 && mr.max_lux > 0)
             {
-                uint16_t cur_lx = _nodes[0].lux;
-                uint8_t auto_bri = (cur_lx >= mr.max_lux)
-                                       ? 25
-                                       : (uint8_t)(25 + ((uint32_t)(mr.max_lux - cur_lx) * 75) / mr.max_lux);
-                _lamp_cmds[l].brightness = (auto_bri / 5) * 5;
+                static float s_filtLux = -1.0f;
+                static uint8_t s_lastAutoBri = 50;
+                static unsigned long s_lastStepMs = 0;
+
+                float raw_lx = (float)_nodes[0].lux;
+                if (s_filtLux < 0.0f)
+                    s_filtLux = raw_lx;
+                else
+                    s_filtLux = s_filtLux * 0.75f + raw_lx * 0.25f; // Плавний фільтр
+
+                uint16_t cur_lx = (uint16_t)s_filtLux;
+                uint8_t target_auto = (cur_lx >= mr.max_lux)
+                                          ? 25
+                                          : (uint8_t)(25 + ((uint32_t)(mr.max_lux - cur_lx) * 75) / mr.max_lux);
+                target_auto = (target_auto / 10) * 10; // Крок 10% (20, 30, 40... 100%)
+                if (target_auto < 20)
+                    target_auto = 20;
+
+                if (millis() - s_lastStepMs >= 2000UL && abs((int)target_auto - (int)s_lastAutoBri) >= 10)
+                {
+                    s_lastAutoBri = target_auto;
+                    s_lastStepMs = millis();
+                }
+                _lamp_cmds[l].brightness = s_lastAutoBri;
             }
             else
             {

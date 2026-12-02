@@ -146,16 +146,20 @@ const char WEB_JS[] PROGMEM = R"rawliteral(
     }
 
     var lampBadge = document.getElementById('sc_lamp_lbl');
-    if (!scData.lamp_online) {
-      lampBadge.innerText = 'Lamp #1: OFFLINE';
-      lampBadge.style.color = 'var(--muted)';
-    } else if (scData.lamp_ovr) {
-      lampBadge.innerText = 'Lamp #1: OVR LOCKED';
-      lampBadge.style.color = 'var(--grapefruit)';
-    } else {
-      lampBadge.innerText = 'Lamp #1: ' + (scData.lamp_on ? 'ON' : 'OFF');
-      lampBadge.style.color = 'var(--lime)';
-    }
+    var uBtn = document.getElementById('btn_unlock_ovr');
+ if (!scData.lamp_online) {
+   lampBadge.innerText = 'Lamp #1: OFFLINE';
+   lampBadge.style.color = 'var(--muted)';
+   if (uBtn) uBtn.style.display = 'none';
+ } else if (scData.lamp_ovr) {
+   lampBadge.innerText = 'Lamp #1: OVR LOCKED';
+   lampBadge.style.color = 'var(--grapefruit)';
+   if (uBtn) uBtn.style.display = 'inline-block';
+ } else {
+   lampBadge.innerText = 'Lamp #1: ' + (scData.lamp_on ? 'ON' : 'OFF');
+   lampBadge.style.color = 'var(--lime)';
+   if (uBtn) uBtn.style.display = 'none';
+ }
 
     var box = document.getElementById('sc_list');
     box.innerHTML = '';
@@ -297,6 +301,21 @@ function testRule(idx) {
       if (xhr.readyState === 4) {
         setTimeout(function() { msg.innerText = ''; loadScenes(); }, 5200);
       }
+    };
+    xhr.send();
+  }
+
+  function unlockOvr() {
+    var msg = document.getElementById('sc_msg');
+    msg.innerText = 'UNLOCKING OVR...';
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', '/api/scenes/unlock?t=' + Date.now(), true);
+    xhr.withCredentials = true;
+    xhr.onreadystatechange = function() {
+    if (xhr.readyState === 4) 
+    {
+    setTimeout(function()
+     { msg.innerText = ''; loadScenes(); }, 1000);}
     };
     xhr.send();
   }
