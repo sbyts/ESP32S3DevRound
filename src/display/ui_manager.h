@@ -13,6 +13,7 @@ private:
     LGFX_Sprite _spr;
     uint8_t _current_screen;
     const uint8_t _total_screens;
+    volatile uint8_t _screen_mask;
 
     mutable portMUX_TYPE _mux;
 
@@ -38,9 +39,11 @@ private:
     void renderCurrentScreen();
     uint8_t computeTargetBacklight() const;
     void updateAutoBrightness(bool instant = false);
+    void applyScreenResetEffects();
 
 public:
-    UIManager() : _spr(&lcd), _current_screen(0), _total_screens(7),
+    UIManager() : _spr(&lcd), _current_screen(0), _total_screens(SCREEN_COUNT),
+                  _screen_mask(DEFAULT_SCREEN_MASK),
                   _mux(portMUX_INITIALIZER_UNLOCKED),
                   _target_indoor_temp(23.0f), _display_indoor_temp(-20.0f), _indoor_hum(45.0f),
                   _is_sleeping(false),
@@ -54,6 +57,9 @@ public:
 
     void init();
     void nextScreen();
+    void setScreenMask(uint8_t mask);
+    uint8_t getScreenMask() const { return _screen_mask; }
+
     void setPowerSave(bool sleep);
     bool isSleeping() const { return _is_sleeping; }
     void setIndoorData(float temp, float hum, bool force_redraw = false);

@@ -57,6 +57,15 @@ void UIManager::updateAutoBrightness(bool instant) {
     }
 }
 
+void UIManager::applyScreenResetEffects() {
+    if (_current_screen == SCR_CLIMATE) {
+        _display_indoor_temp = -20.0f;
+        _display_outdoor_temp = -20.0f;
+    } else if (_current_screen == SCR_LAMP_LINK) {
+        _display_lamp_bri = 0.0f;
+    }
+}
+
 void UIManager::init() {
     _is_sleeping = false;
     lcd.init();
@@ -79,7 +88,7 @@ void UIManager::init() {
 void UIManager::renderCurrentScreen() {
     // Must ONLY be called from Core 1 (main loop)
     switch (_current_screen) {
-        case 0: {
+        case SCR_CLIMATE: {
             float t_in_target, t_out_target, h_in, h_out, w_out;
             char cond_buf[24];
             char loc_buf[32];
@@ -101,37 +110,63 @@ void UIManager::renderCurrentScreen() {
                                 String(cond_buf), String(loc_buf));
             break;
         }
-        case 1:
+        case SCR_ANALOG:
             draw_screen_analog_clock(_spr);
             break;
-        case 2:
+        case SCR_CHRONO:
             draw_screen_clock(_spr);
             break;
-        case 3:
+        case SCR_NET_SYS:
             draw_screen_network(_spr);
             break;
-        case 4:
+        case SCR_CAL_GRID_1:
             draw_screen_palette_core(_spr);
             break;
-        case 5:
+        case SCR_CAL_GRID_2:
             draw_screen_palette_design(_spr);
             break;
-        case 6:
+        case SCR_LAMP_LINK:
             draw_screen_lamp(_spr, _display_lamp_bri);
             break;
     }
     _spr.pushSprite(0, 0);
 }
 
-void UIManager::nextScreen() {
-    _current_screen = (_current_screen + 1) % _total_screens;
-    
-    if (_current_screen == 0) {
-        _display_indoor_temp = -20.0f;
-        _display_outdoor_temp = -20.0f;
-    } else if (_current_screen == 6) {
-        _display_lamp_bri = 0.0f;
+void UIManager::setScreenMask(uint8_t mask) {
+    uint8_t safeMask = mask & SCREEN_MASK_ALL;
+    if (safeMask == 0) {
+        safeMask = FALLBACK_SCREEN_MASK;
     }
+    _screen_mask = safeMask;
+
+    // If current screen is disabled in the new mask, advance index safely (Core 1 will render it)
+    if (!(_screen_mask & (1 << _current_screen))) {
+        for (uint8_t step = 1; step <= _total_screens; step++) {
+            uint8_t candidate = (_current_screen + step) % _total_screens;
+            if (safeMask & (1 << candidate)) {
+                _current_screen = candidate;
+                applyScreenResetEffects();
+                break;
+            }
+        }
+    }
+}
+
+void UIManager::nextScreen() {
+    uint8_t mask = _screen_mask & SCREEN_MASK_ALL;
+    if (mask == 0) {
+        mask = FALLBACK_SCREEN_MASK;
+    }
+
+    for (uint8_t step = 1; step <= _total_screens; step++) {
+        uint8_t candidate = (_current_screen + step) % _total_screens;
+        if (mask & (1 << candidate)) {
+            _current_screen = candidate;
+            break;
+        }
+    }
+
+    applyScreenResetEffects();
     renderCurrentScreen();
 }
 
@@ -141,7 +176,7 @@ void UIManager::setIndoorData(float temp, float hum, bool force_redraw) {
     if (!isnan(hum))  _indoor_hum = hum;
     portEXIT_CRITICAL(&_mux);
 
-    if (force_redraw && _current_screen == 0) {
+    if (force_redraw && _current_screen == SCR_CLIMATE) {
         renderCurrentScreen();
     }
 }
@@ -190,7 +225,7 @@ void UIManager::tickAnimation() {
     updateAutoBrightness(false);
 
     // Screen 0: Smooth interpolation for both Indoor (Outer) and Outdoor (Inner) temperature arcs
-    if (_current_screen == 0) {
+    if (_current_screen == SCR_CLIMATE) {
         portENTER_CRITICAL(&_mux);
         float t_in_target  = _target_indoor_temp;
         float t_out_target = _target_outdoor_temp;
@@ -220,11 +255,11 @@ void UIManager::tickAnimation() {
         }
     } 
     // Screen 1 (Minimalist Analog Clock) & Screen 2 (Digital Chronograph): continuous 60 FPS sweep
-    else if (_current_screen == 1 || _current_screen == 2) {
+    else if (_current_screen == SCR_ANALOG || _current_screen == SCR_CHRONO) {
         renderCurrentScreen();
     }
     // Screen 3 (Network & System Status): periodic refresh once per second
-    else if (_current_screen == 3) {
+    else if (_current_screen == SCR_NET_SYS) {
         static unsigned long last_net_draw = 0;
         if (millis() - last_net_draw > 1000) {
             last_net_draw = millis();
@@ -232,7 +267,7 @@ void UIManager::tickAnimation() {
         }
     }
     // Screen 6 (Ridy-10-Lite Lamp Link): 60 FPS brightness arc ease + 500 ms countdown refresh
-    else if (_current_screen == 6) {
+    else if (_current_screen == SCR_LAMP_LINK) {
         static unsigned long last_lamp_draw = 0;
         bool need_redraw = false;
 

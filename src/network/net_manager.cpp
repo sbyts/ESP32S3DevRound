@@ -1,3 +1,4 @@
+#include "espnow_link.h"
 #include "net_manager.h"
 #include "web_server.h"
 #include "lamp_client.h"
@@ -90,7 +91,7 @@ void NetManager::init()
 {
     // 1. Load persistent configuration from NVS (with config.h defaults)
     appConfig.load();
-
+    ui.setScreenMask(appConfig.screenMask);
     // 2. Initialize presence radar & Ridy-10-Lite HTTP Link client
     radar.init(appConfig.radarEnabled, appConfig.ecoWifiOff, appConfig.screenDelaySec);
     lampClient.autoPresence = appConfig.lampAutoPresence;
@@ -131,7 +132,8 @@ void NetManager::init()
 
     // 4. Start embedded Web Admin server
     webAdmin.begin();
-
+    // Initialize ESP-NOW on the active Wi-Fi channel
+    espNowLink.begin();
     // 5. Pin unified background network worker to Core 0 (6 KB stack)
     if (_worker_task == nullptr)
     {
@@ -242,7 +244,7 @@ void NetManager::workerLoop()
         }
         weatherClient.process(_wifi_suspended);
         lampClient.pollStatus();
-
+        espNowLink.process();
         // Yield 10 ms to Core 0 IDLE / Wi-Fi system tasks
         vTaskDelay(pdMS_TO_TICKS(10));
     }

@@ -1,0 +1,1 @@
+Check the current project structure against .clinerules and README.md

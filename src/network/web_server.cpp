@@ -2,6 +2,9 @@
 #include "app_config.h"
 #include "web_ui.h"
 #include "lamp_client.h"
+#include "node_manager.h"
+#include "espnow_link.h"
+#include "../display/ui_manager.h"
 #include "../config/scene_engine.h"
 #include "../peripherals/sensor_climate.h"
 #include "../peripherals/radar_ld2410.h"
@@ -110,7 +113,7 @@ void WebAdminServer::begin()
         }
         res->print("]}");
         request->send(res); });
-        
+
     _server.on("/api/scenes/test", HTTP_ANY, [this](AsyncWebServerRequest *request)
                {
         if (!checkAuth(request)) return;
@@ -121,14 +124,13 @@ void WebAdminServer::begin()
         }
         request->send(200, "application/json", "{\"ok\":1}"); });
 
-
-    _server.on("/api/scenes/unlock", HTTP_ANY, [this](AsyncWebServerRequest *request) 
-    { if (!checkAuth(request)) return; lampClient.requestUnlockOvr(); request->send(200, "application/json", "{\"ok\":1}"); });
-
-
+    _server.on("/api/scenes/unlock", HTTP_ANY, [this](AsyncWebServerRequest *request)
+               {
+        if (!checkAuth(request)) return;
+        lampClient.requestUnlockOvr();
+        request->send(200, "application/json", "{\"ok\":1}"); });
 
     _server.on("/api/scenes/save", HTTP_POST, [this](AsyncWebServerRequest *request)
-
                {
         if (!checkAuth(request)) return; }, NULL, [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total)
                {
@@ -152,13 +154,11 @@ void WebAdminServer::begin()
             request->send(400, "application/json", "{\"err\":\"json\"}");
         } });
 
-
-
     _server.on("/api/scenes", HTTP_GET, [this](AsyncWebServerRequest *request)
                {
         if (!checkAuth(request)) return;
 
-        static char jsonBuf[2048];
+        static char jsonBuf[2560];
         int pos = snprintf(jsonBuf, sizeof(jsonBuf),
             "{\"auto\":%d,\"active_id\":%d,\"lamp_online\":%s,\"lamp_on\":%s,\"lamp_ovr\":%s,\"rules\":[",
             sceneEngine.isAutoEnabled() ? 1 : 0,
@@ -177,19 +177,167 @@ void WebAdminServer::begin()
                 r.start_minute, r.end_minute, r.days_mask,
                 r.max_lux, r.lux_hysteresis, r.target_mode, r.target_bri,
                 (i + 1 < MAX_SCENE_RULES) ? "," : "");
-            if (pos >= (int)sizeof(jsonBuf) - 160) break;
+            if (pos >= (int)sizeof(jsonBuf) - 320) break;
         }
 
-        pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos,
-            "],\"nodes\":[{\"id\":0,\"on\":1,\"hl\":%d,\"hr\":%d,\"lux\":%.0f,\"pr\":%d,\"lbl\":\"Station Hub\"}]}",
-            climateSensor.isBhReady() ? 1 : 0,
-            radar.isEnabled() ? 1 : 0,
-            climateSensor.getLux(),
-            lampClient.userPresent ? 1 : 0);
+        pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos, "],\"nodes\":[");
+        bool firstNode = true;
+        for (uint8_t s = 0; s < MAX_SENSORS; s++) {
+            SensorSlotConfig scfg = nodeManager.getSensorConfig(s);
+            if (!scfg.enabled && s != 0) continue;
+            NodeTelemetry nt = sceneEngine.getNodeCopy(s);
+            pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos,
+                "%s{\"id\":%u,\"on\":%d,\"hl\":%d,\"hr\":%d,\"lux\":%u,\"pr\":%d,\"lbl\":\"%s\"}",
+                firstNode ? "" : ",",
+                s,
+                nt.online ? 1 : 0,
+                scfg.has_lux ? 1 : 0,
+                scfg.has_radar ? 1 : 0,
+                nt.lux,
+                nt.presence ? 1 : 0,
+                scfg.label);
+            firstNode = false;
+            if (pos >= (int)sizeof(jsonBuf) - 180) break;
+        }
+
+        pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos, "],\"lamps\":[");
+        bool firstLamp = true;
+        for (uint8_t l = 0; l < MAX_LAMPS; l++) {
+            LampSlotConfig lcfg = nodeManager.getLampConfig(l);
+            if (!lcfg.enabled && l != 0) continue;
+            bool is_on = (l == 0 && lcfg.transport == TRANSPORT_HTTP) ? lampClient.online : nodeManager.getLampState(l).online;
+            bool is_ovr = (l == 0 && lcfg.transport == TRANSPORT_HTTP) ? lampClient.ovrLocked : nodeManager.getLampState(l).ovr_locked;
+            pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos,
+                "%s{\"id\":%u,\"on\":%d,\"ovr\":%d,\"lbl\":\"%s\"}",
+                firstLamp ? "" : ",",
+                l, is_on ? 1 : 0, is_ovr ? 1 : 0, lcfg.label);
+            firstLamp = false;
+            if (pos >= (int)sizeof(jsonBuf) - 120) break;
+        }
+        pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos, "]}");
 
         request->send(200, "application/json", jsonBuf); });
 
+    // Multi-node Mesh & Lamp management API (register specific subpaths before /api/nodes)
+    _server.on("/api/nodes/unlock", HTTP_ANY, [this](AsyncWebServerRequest *request)
+               {
+        if (!checkAuth(request)) return;
+        uint8_t slot = request->hasParam("slot") ? request->getParam("slot")->value().toInt() : 0;
+        LampSlotConfig lcfg = nodeManager.getLampConfig(slot);
+        if (slot == 0 && lcfg.transport == TRANSPORT_HTTP) {
+            lampClient.requestUnlockOvr();
+        } else {
+            espNowLink.requestUnlockLamp(slot);
+        }
+        request->send(200, "application/json", "{\"ok\":1}"); });
 
+    _server.on("/api/nodes/save", HTTP_POST, [this](AsyncWebServerRequest *request)
+               {
+        if (!checkAuth(request)) return; }, NULL, [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total)
+               {
+        if (!request->authenticate("admin", appConfig.adminPass.c_str())) {
+            request->send(401, "application/json", "{\"err\":\"auth\"}");
+            return;
+        }
+        static char bodyBuf[2048];
+        if (total >= sizeof(bodyBuf)) { request->send(413); return; }
+        memcpy(bodyBuf + index, data, len);
+        if (index + len != total) return;
+        bodyBuf[total] = '\0';
+
+        JsonDocument doc;
+        if (deserializeJson(doc, bodyBuf) == DeserializationError::Ok) {
+            if (doc["lamps"].is<JsonArray>()) {
+                for (JsonObjectConst o : doc["lamps"].as<JsonArrayConst>()) {
+                    uint8_t id = o["id"] | 255;
+                    if (id >= MAX_LAMPS) continue;
+                    LampSlotConfig cfg = nodeManager.getLampConfig(id);
+                    cfg.enabled = (o["en"] | 0) != 0;
+                    cfg.transport = o["tr"] | TRANSPORT_NONE;
+                    strlcpy(cfg.label, o["lbl"] | "Lamp", sizeof(cfg.label));
+                    NodeManager::parseMac(o["mac"] | "", cfg.mac);
+                    strlcpy(cfg.http_url, o["url"] | "", sizeof(cfg.http_url));
+                    strlcpy(cfg.http_key, o["key"] | "", sizeof(cfg.http_key));
+                    cfg.off_delay_sec = o["dly"] | DEFAULT_LAMP_DELAY;
+                    nodeManager.setLampConfig(id, cfg, false);
+
+                    // Keep legacy AppConfig synced for Slot 0 HTTP lamp
+                    if (id == 0 && cfg.transport == TRANSPORT_HTTP) {
+                        appConfig.setLampUrl(cfg.http_url);
+                        appConfig.setLampKey(cfg.http_key);
+                        appConfig.setLampDelay(cfg.off_delay_sec);
+                        lampClient.begin(appConfig.lampUrl, appConfig.lampKey, appConfig.lampDelaySec);
+                    }
+                }
+            }
+            if (doc["sensors"].is<JsonArray>()) {
+                for (JsonObjectConst o : doc["sensors"].as<JsonArrayConst>()) {
+                    uint8_t id = o["id"] | 255;
+                    if (id == 0 || id >= MAX_SENSORS) continue; // Slot 0 is built-in Hub
+                    SensorSlotConfig scfg = nodeManager.getSensorConfig(id);
+                    scfg.enabled = (o["en"] | 0) != 0;
+                    strlcpy(scfg.label, o["lbl"] | "Sensor", sizeof(scfg.label));
+                    NodeManager::parseMac(o["mac"] | "", scfg.mac);
+                    scfg.has_lux = (o["hl"] | 0) != 0;
+                    scfg.has_radar = (o["hr"] | 0) != 0;
+                    nodeManager.setSensorConfig(id, scfg, false);
+                }
+            }
+            nodeManager.markDirtyForSave();
+            request->send(200, "application/json", "{\"ok\":1}");
+        } else {
+            request->send(400, "application/json", "{\"err\":\"json\"}");
+        } });
+
+    _server.on("/api/nodes", HTTP_GET, [this](AsyncWebServerRequest *request)
+               {
+        if (!checkAuth(request)) return;
+
+        static char jsonBuf[2560];
+        char macStr[18];
+        int pos = snprintf(jsonBuf, sizeof(jsonBuf), "{\"ch\":%u,\"lamps\":[", espNowLink.getActiveChannel());
+
+        for (uint8_t l = 0; l < MAX_LAMPS; l++) {
+            LampSlotConfig cfg = nodeManager.getLampConfig(l);
+            NodeManager::formatMac(cfg.mac, macStr);
+            bool online = (l == 0 && cfg.transport == TRANSPORT_HTTP) ? lampClient.online : nodeManager.getLampState(l).online;
+            bool ovr = (l == 0 && cfg.transport == TRANSPORT_HTTP) ? lampClient.ovrLocked : nodeManager.getLampState(l).ovr_locked;
+
+            pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos,
+                "%s{\"id\":%u,\"en\":%d,\"tr\":%u,\"lbl\":\"%s\",\"mac\":\"%s\",\"url\":\"%s\",\"key\":\"%s\",\"dly\":%u,\"on\":%d,\"ovr\":%d}",
+                (l > 0) ? "," : "", l, cfg.enabled ? 1 : 0, cfg.transport, cfg.label,
+                macStr, cfg.http_url, cfg.http_key, cfg.off_delay_sec, online ? 1 : 0, ovr ? 1 : 0);
+            if (pos >= (int)sizeof(jsonBuf) - 240) break;
+        }
+
+        pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos, "],\"sensors\":[");
+        for (uint8_t s = 0; s < MAX_SENSORS; s++) {
+            SensorSlotConfig scfg = nodeManager.getSensorConfig(s);
+            NodeManager::formatMac(scfg.mac, macStr);
+            NodeTelemetry nt = sceneEngine.getNodeCopy(s);
+            pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos,
+                "%s{\"id\":%u,\"en\":%d,\"lbl\":\"%s\",\"mac\":\"%s\",\"hl\":%d,\"hr\":%d,\"on\":%d,\"lux\":%u,\"pr\":%d}",
+                (s > 0) ? "," : "", s, scfg.enabled ? 1 : 0, scfg.label,
+                macStr, scfg.has_lux ? 1 : 0, scfg.has_radar ? 1 : 0,
+                nt.online ? 1 : 0, nt.lux, nt.presence ? 1 : 0);
+            if (pos >= (int)sizeof(jsonBuf) - 200) break;
+        }
+
+        pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos, "],\"disc\":[");
+        bool firstDisc = true;
+        for (uint8_t d = 0; d < MAX_DISCOVERED_NODES; d++) {
+            DiscoveredNode dn = nodeManager.getDiscovered(d);
+            if (!dn.valid) continue;
+            NodeManager::formatMac(dn.mac, macStr);
+            pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos,
+                "%s{\"mac\":\"%s\",\"type\":%u,\"caps\":%u,\"rssi\":%d,\"lbl\":\"%s\"}",
+                firstDisc ? "" : ",", macStr, dn.node_type, dn.caps_mask, dn.rssi, dn.default_name);
+            firstDisc = false;
+            if (pos >= (int)sizeof(jsonBuf) - 120) break;
+        }
+        pos += snprintf(jsonBuf + pos, sizeof(jsonBuf) - pos, "]}");
+
+        request->send(200, "application/json", jsonBuf); });
 
     _server.on("/api/config", HTTP_GET, [this](AsyncWebServerRequest *request)
                {
@@ -208,6 +356,7 @@ void WebAdminServer::begin()
         res->printf("\"radar_en\":%s,", appConfig.radarEnabled ? "true" : "false");
         res->printf("\"eco_wifi\":%s,", appConfig.ecoWifiOff ? "true" : "false");
         res->printf("\"screen_delay\":%u,", appConfig.screenDelaySec);
+        res->printf("\"scr_mask\":%u,", appConfig.screenMask);
         res->printf("\"lamp_url\":\"%s\",", clean_lamp_url.c_str());
         res->printf("\"lamp_key\":\"%s\",", clean_lamp_key.c_str());
         res->printf("\"lamp_delay\":%u,", appConfig.lampDelaySec);
@@ -261,6 +410,13 @@ void WebAdminServer::begin()
             if (!doc["screen_delay"].isNull())
             {
                 appConfig.setScreenDelay(doc["screen_delay"] | DEFAULT_SCREEN_DELAY);
+            }
+
+            if (!doc["scr_mask"].isNull())
+            {
+                uint8_t newMask = doc["scr_mask"] | DEFAULT_SCREEN_MASK;
+                appConfig.setScreenMask(newMask);
+                ui.setScreenMask(appConfig.screenMask);
             }
 
             const char* new_lamp_url = doc["lamp_url"] | "";

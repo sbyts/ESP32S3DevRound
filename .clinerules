@@ -1,0 +1,21 @@
+# Project Architecture & Safety Rules (.clinerules)
+
+## 1. Hardware & Memory Constraints (PSRAM-less ESP32-S3)
+- Target MCU is **ESP32-S3 without external PSRAM** (338 KB internal SRAM, ~130 KB used by 8-bit `RGB332` LovyanGFX full-screen sprite).
+- Avoid dynamic `String` concatenations, `DynamicJsonDocument`, or heap allocations inside tight loops, timers, and HTTP callbacks. Prefer stack-allocated `char` buffers (`snprintf`) and packed structs.
+
+## 2. Dual-Core FreeRTOS & NVS Persistence Discipline
+- **Core 1** handles real-time 60 FPS UI rendering, SPI DMA display flushing, sensors, `SceneEngine`, and Flash/NVS writes.
+- **Core 0** handles Wi-Fi, `ArduinoOTA`, and `NetWorkerTask` HTTP clients. Never access the SPI display bus from Core 0.
+- **NEVER call `Preferences` (`putString`, `putUChar`, etc.) inside `ESPAsyncWebServer` callbacks** — Flash operations block `async_tcp` and trigger `task_wdt` watchdog resets. Always update RAM state, set a dirty flag (`_dirtyNvs = true`), and commit to NVS asynchronously inside `loop()` on Core 1.
+
+## 3. ESPAsyncWebServer Routing & Streaming
+- Register specific child routes (e.g., `/api/scenes/test`, `/api/scenes/save`, `/api/scenes/unlock`) **BEFORE** shorter parent prefix routes (`/api/scenes`).
+- Serve large `PROGMEM` HTML/CSS/JS payloads using `request->beginChunkedResponse()` (`memcpy_P`) instead of `AsyncResponseStream` to prevent TCP buffer starvation.
+
+## 4. Critical Sections & Thread Safety
+- Inside `portENTER_CRITICAL()` / `portEXIT_CRITICAL()` spinlocks (`SysLogger`), dynamic memory allocation and `Serial` I/O are strictly forbidden.
+- Use `volatile` flags and spinlock-guarded fixed `char` buffers for cross-core state synchronization.
+
+## 5. Coding & Documentation Workflow
+- Keep `README.md` (including the *Engineering Pitfalls* log) and `docs/` manuals synchronized whenever architecture, routes, or user workflows change.

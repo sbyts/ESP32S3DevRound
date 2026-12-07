@@ -4,6 +4,7 @@
 #include "display/display_lgfx.h"
 #include "display/ui_manager.h"
 #include "network/net_manager.h"
+#include "network/node_manager.h"
 #include "network/lamp_client.h"
 #include "peripherals/sensor_climate.h"
 #include "peripherals/radar_ld2410.h"
@@ -56,6 +57,9 @@ void setup() {
     sceneEngine.begin();
 
     net_service.init();
+
+    // Initialize multi-node registry after appConfig.load() inside net_service.init()
+    nodeManager.begin();
 }
 
 void loop() {
@@ -76,7 +80,9 @@ void loop() {
         bool has_rad = radar.isEnabled();
         bool pres_val = lampClient.userPresent;
 
+        // Update built-in Hub sensors (Slot 0) and mark stale remote nodes offline
         sceneEngine.updateNode(0, has_lux, lux_val, has_rad, pres_val);
+        sceneEngine.checkNodeTimeouts(30000UL);
 
         struct tm timeinfo;
         if (getLocalTime(&timeinfo, 0)) {
@@ -85,7 +91,9 @@ void loop() {
             sceneEngine.evaluate(now_min, wday);
         }
 
+        // Commit deferred NVS writes safely on Core 1
         sceneEngine.loopTick();
+        nodeManager.loopTick();
     }
 
     ui.tickAnimation();

@@ -6,6 +6,8 @@ void AppConfig::load()
 {
     _prefs.begin("climate_cfg", false);
     screenDelaySec = _prefs.getUInt("scr_delay", DEFAULT_SCREEN_DELAY); 
+    uint8_t rawMask = _prefs.getUChar(NVS_KEY_SCREEN_MASK, DEFAULT_SCREEN_MASK) & SCREEN_MASK_ALL;
+    screenMask = (rawMask == 0) ? FALLBACK_SCREEN_MASK : rawMask;
     bootCount = _prefs.getUInt("boots", 0) + 1;
     _prefs.putUInt("boots", bootCount);
 
@@ -128,4 +130,15 @@ void AppConfig::setLuxThreshold(uint32_t lux)
 {
     luxThreshold = lux;
     _prefs.putUInt("lux_thresh", luxThreshold);
+}
+
+void AppConfig::setScreenMask(uint8_t mask)
+{
+    uint8_t safeMask = mask & SCREEN_MASK_ALL;
+    if (safeMask == 0)
+    {
+        safeMask = FALLBACK_SCREEN_MASK;
+    }
+    screenMask = safeMask;
+    _prefs.putUChar(NVS_KEY_SCREEN_MASK, screenMask);
 }

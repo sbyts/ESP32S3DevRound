@@ -14,6 +14,7 @@ class AppConfig {
 public:
     static const uint8_t MAX_WIFI_NETWORKS = 6;
     uint32_t screenDelaySec = DEFAULT_SCREEN_DELAY;
+    uint8_t screenMask = DEFAULT_SCREEN_MASK;
     // General & security settings
     String city = "Kyiv";
     String adminPass = "admin";
@@ -36,7 +37,7 @@ public:
 
     void load();
     void saveWiFiNetworks();
-
+    void setScreenMask(uint8_t mask);
     // Individual setters with immediate NVS persistence
     void setCity(const String& newCity);
     void setAdminPass(const String& newPass);

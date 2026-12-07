@@ -38,4 +38,48 @@
 #define DEFAULT_SCREEN_DELAY  15   // Station display sleep delay in seconds
 #define DEFAULT_LUX_THRESHOLD 40   // Ambient light threshold (lux) for lamp trigger
 
+
+// Total number of UI screens and full visibility bitmask
+constexpr uint8_t SCREEN_COUNT = 7;
+constexpr uint8_t SCREEN_MASK_ALL = (1 << SCREEN_COUNT) - 1; // 0x7F (0b01111111)
+
+// Screen indices (0..6)
+enum ScreenId : uint8_t {
+    SCR_CLIMATE     = 0, // Screen 1: Dual-Arc Climate Dashboard
+    SCR_ANALOG      = 1, // Screen 2: Capsule Analog Watch
+    SCR_CHRONO      = 2, // Screen 3: Digital Chronograph
+    SCR_NET_SYS     = 3, // Screen 4: System & Network Console
+    SCR_CAL_GRID_1  = 4, // Screen 5: Color Calibration Grid #1
+    SCR_CAL_GRID_2  = 5, // Screen 6: Color Calibration Grid #2
+    SCR_LAMP_LINK   = 6  // Screen 7: Smart Lamp Telemetry
+};
+
+// Helper to convert ScreenId enum to bitmask bit
+constexpr uint8_t scrBit(ScreenId id) {
+    return (1 << static_cast<uint8_t>(id));
+}
+
+// Default active screens: main screens enabled, service calibration grids (5 & 6) disabled
+constexpr uint8_t DEFAULT_SCREEN_MASK = 
+    scrBit(SCR_CLIMATE) | 
+    scrBit(SCR_ANALOG)  | 
+    scrBit(SCR_CHRONO)  | 
+    scrBit(SCR_NET_SYS) | 
+    scrBit(SCR_LAMP_LINK); // 0x5F
+
+// Failsafe mask if user disables all screens
+constexpr uint8_t FALLBACK_SCREEN_MASK = scrBit(SCR_CLIMATE); // 0x01
+
+// NVS key for persistent screen visibility mask
+constexpr const char* NVS_KEY_SCREEN_MASK = "scr_mask";
+
+// Multi-node expansion limits (Phase 3: ESP-NOW Mesh)
+#ifndef MAX_LAMPS
+constexpr uint8_t MAX_LAMPS   = 8;
+#endif
+
+#ifndef MAX_SENSORS
+constexpr uint8_t MAX_SENSORS = 8;
+#endif
+
 #endif // CONFIG_H
